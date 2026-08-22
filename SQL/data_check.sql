@@ -17,3 +17,17 @@ SELECT
     ) AS fueltype_generation_total
 FROM 
     daily_generation;
+
+SELECT
+    period,
+    respondent,
+    fueltype,
+    COUNT(*)
+FROM daily_generation
+GROUP BY
+    period,
+    respondent,
+    fueltype
+HAVING COUNT(*) > 1;
+
+SELECT current_user;
