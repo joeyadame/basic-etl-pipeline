@@ -1,5 +1,5 @@
 EXPECTED_COLUMNS = ("period", "respondent", "fueltype", "value")
-BUSINESS_KEY_COLUMNS = ("period", "respondent", "fueltype")
+BUSINESS_KEY_COLUMNS = ("period", "fueltype")
 
 
 class PipelineValidationError(Exception):
