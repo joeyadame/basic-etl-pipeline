@@ -141,8 +141,25 @@ WHERE prior_day_generation IS NOT NULL
 ORDER BY ABS(daily_generation - prior_day_generation) DESC
 LIMIT 20;
 
+-- 11. Verify full date range daily coverage of all fuel types
 
--- 11. Database/session context for reproducibility checks
+WITH next_dates AS (
+    SELECT 
+        fueltype,
+        period AS gap_start,
+        LEAD(period) OVER (PARTITION BY fueltype ORDER BY period) AS gap_end
+    FROM daily_generation
+)
+SELECT
+    fueltype,
+    gap_start + INTERVAL '1 day' AS missing_range_start,
+    gap_end - INTERVAL '1 day' AS missing_range_end,
+    gap_end::DATE - gap_start::DATE - 1 AS missing_days
+FROM 
+    next_dates
+    WHERE gap_end::DATE - gap_start::DATE > 1;
+
+    -- Database/session context for reproducibility checks
 SELECT
     current_database() AS database_name,
     current_schema() AS schema_name,
