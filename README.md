@@ -53,13 +53,15 @@ Then fill in the values in `.env`.
 ## Environment Variables
 
 - `EIA_API_KEY`: required EIA API key.
-- `DATABASE_URL`: optional SQLAlchemy PostgreSQL connection URL. Defaults to
-  `postgresql+psycopg2://postgres@localhost:5432/eia_energy`.
+- `DATABASE_URL`: required SQLAlchemy PostgreSQL connection URL. The pipeline
+  does not default to a database target.
 - `DAILY_GENERATION_TABLE`: optional final table name. Defaults to
   `daily_generation`.
 - `REQUEST_TIMEOUT_SECONDS`: optional API request timeout. Defaults to `30`.
 - `EIA_PAGE_SIZE`: optional API pagination size. Defaults to `5000`.
-- `TEST_DATABASE_URL`: optional PostgreSQL URL used by integration tests.
+- `TEST_DATABASE_URL`: optional PostgreSQL URL used by integration tests. If it
+  is unset, tests use `DATABASE_URL`; if neither is configured, integration
+  tests skip.
 
 Example:
 

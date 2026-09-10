@@ -7,7 +7,6 @@ from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DatabaseError, SQLAlchemyError
 
-from config import DEFAULT_DATABASE_URL
 from load import load_dataframe
 from validate import RowCountValidationError
 
@@ -94,11 +93,13 @@ def nullable_columns(engine, schema_name, table_name):
 @pytest.fixture(scope="session")
 def database_url():
     load_dotenv()
-    return (
-        os.getenv("TEST_DATABASE_URL")
-        or os.getenv("DATABASE_URL")
-        or DEFAULT_DATABASE_URL
-    )
+    configured_url = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if configured_url is None or configured_url.strip() == "":
+        pytest.skip(
+            "PostgreSQL integration database is not configured: "
+            "set TEST_DATABASE_URL or DATABASE_URL"
+        )
+    return configured_url
 
 
 @pytest.fixture(scope="session")

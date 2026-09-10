@@ -4,9 +4,6 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 
 
-DEFAULT_DATABASE_URL = "postgresql+psycopg2://postgres@localhost:5432/eia_energy"
-
-
 class ConfigurationError(Exception):
     """Raised when required runtime configuration is missing or invalid."""
 
@@ -54,7 +51,7 @@ def load_pipeline_config() -> PipelineConfig:
 
     return PipelineConfig(
         eia_api_key=_required_env("EIA_API_KEY"),
-        database_url=os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL),
+        database_url=_required_env("DATABASE_URL"),
         table_name=os.getenv("DAILY_GENERATION_TABLE", "daily_generation"),
         request_timeout_seconds=_positive_float_env("REQUEST_TIMEOUT_SECONDS", 30.0),
         page_size=_positive_int_env("EIA_PAGE_SIZE", 5000),
