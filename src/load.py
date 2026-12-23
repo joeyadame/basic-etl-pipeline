@@ -1,13 +1,8 @@
 import re
 
 from sqlalchemy import text
-from sqlalchemy.exc import DatabaseError
 
-from validate import (
-    validate_business_key_unique,
-    validate_database_postload,
-    validate_required_values,
-)
+from validate import validate_database_postload
 
 
 VALID_TABLE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -43,36 +38,30 @@ def load_dataframe(df, engine, true_record_count, table_name="daily_generation")
     staging_table = _staging_table_name(table_name)
     _validate_table_identifier(staging_table)
 
-    validate_required_values(df)
-    validate_business_key_unique(df)
+    with engine.begin() as connection:
+        connection.execute(text(f"DROP TABLE IF EXISTS {staging_table}"))
+        connection.execute(text(_create_daily_generation_table_sql(staging_table)))
 
-    try:
-        with engine.begin() as connection:
-            connection.execute(text(f"DROP TABLE IF EXISTS {staging_table}"))
-            connection.execute(text(_create_daily_generation_table_sql(staging_table)))
+        df.to_sql(
+            name=staging_table,
+            con=connection,
+            if_exists="append",
+            index=False,
+            chunksize=1000,
+            method="multi",
+        )
 
-            df.to_sql(
-                name=staging_table,
-                con=connection,
-                if_exists="append",
-                index=False,
-                chunksize=1000,
-                method="multi",
-            )
+        staging_count = connection.execute(
+            text(f"SELECT COUNT(*) FROM {staging_table}")
+        ).scalar_one()
+        validate_database_postload(staging_count, true_record_count)
 
-            staging_count = connection.execute(
-                text(f"SELECT COUNT(*) FROM {staging_table}")
-            ).scalar_one()
-            validate_database_postload(staging_count, true_record_count)
+        connection.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
+        connection.execute(
+            text(f"ALTER TABLE {staging_table} RENAME TO {table_name}")
+        )
 
-            connection.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
-            connection.execute(
-                text(f"ALTER TABLE {staging_table} RENAME TO {table_name}")
-            )
-
-            loaded_count = connection.execute(
-                text(f"SELECT COUNT(*) FROM {table_name}")
-            ).scalar_one()
-            validate_database_postload(loaded_count, true_record_count)
-    except DatabaseError:
-        raise
+        loaded_count = connection.execute(
+            text(f"SELECT COUNT(*) FROM {table_name}")
+        ).scalar_one()
+        validate_database_postload(loaded_count, true_record_count)

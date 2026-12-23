@@ -5,7 +5,6 @@ from validate import (
     DomainValidationError,
     validate_business_key_unique,
     validate_not_empty,
-    validate_required_columns,
     validate_required_values,
 )
 
@@ -49,17 +48,11 @@ def transform_dataframe(paginated_response):
     validate_not_empty(paginated_response, "Extraction")
 
     df = pd.json_normalize(paginated_response)
-    validate_required_columns(df, EXPECTED_COLUMNS)
-
-    df = df[list(EXPECTED_COLUMNS)].copy()
     validate_required_values(df, EXPECTED_COLUMNS)
+    df = df[list(EXPECTED_COLUMNS)].copy()
 
     _parse_period_column(df)
     _parse_value_column(df)
     validate_business_key_unique(df)
-
-    print("[TRANSFORM] Columns:", df.columns.tolist())
-    print("[TRANSFORM] Preview of transformed data:")
-    print(df.head())
 
     return df

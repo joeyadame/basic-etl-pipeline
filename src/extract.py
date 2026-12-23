@@ -1,4 +1,4 @@
-import math
+from contextlib import nullcontext
 
 import requests
 
@@ -14,6 +14,9 @@ EIA_DAILY_FUEL_TYPE_PARAMS = {
     "facets[timezone][]": "Central",
     "sort[0][column]": "period",
     "sort[0][direction]": "desc",
+    # Rows on a given day need a stable order across page boundaries.
+    "sort[1][column]": "fueltype",
+    "sort[1][direction]": "asc",
 }
 
 
@@ -108,41 +111,31 @@ def extract_api_response(api_key, page_size=5000, timeout=30, session=None):
     if timeout <= 0:
         raise ExtractionError(f"Request timeout must be greater than zero; received {timeout}")
 
-    session = session or requests.Session()
-    metadata_params = _build_params(api_key, page_size, 0)
-    metadata_response = _request_json(session, metadata_params, timeout)
-    metadata_total_records, _ = _parse_response_payload(metadata_response)
-    print(f"[EXTRACT] Metadata reports {metadata_total_records} total records.")
+    # Caller-provided sessions belong to the caller.
+    with (requests.Session() if session is None else nullcontext(session)) as client:
+        records = []
+        total = None
+        while total is None or len(records) < total:
+            offset = len(records)
+            params = _build_params(api_key, page_size, offset)
+            payload = _request_json(client, params, timeout)
+            page_total, page = _parse_response_payload(payload)
 
-    paginated_response = []
-    total_pages = math.ceil(metadata_total_records / page_size)
+            if total is None:
+                total = page_total
+            elif page_total != total:
+                raise ExtractionError(
+                    "EIA metadata total changed during pagination: "
+                    f"initial={total}, offset={offset}, page_total={page_total}"
+                )
 
-    for page_number in range(total_pages):
-        offset = page_number * page_size
-        page_params = _build_params(api_key, page_size, offset)
-        print(f"[EXTRACT] Fetching page starting at offset {offset}.")
-        page_response = _request_json(session, page_params, timeout)
-        page_total_records, page_records = _parse_response_payload(page_response)
+            expected = min(page_size, total - offset)
+            if len(page) != expected:
+                issue = "incomplete data" if len(page) < expected else "an oversized page"
+                raise ExtractionError(
+                    f"EIA API returned {issue} at offset {offset}: "
+                    f"expected={expected}, received={len(page)}"
+                )
+            records.extend(page)
 
-        if page_total_records != metadata_total_records:
-            raise ExtractionError(
-                "EIA metadata total changed during pagination: "
-                f"initial={metadata_total_records}, offset={offset}, "
-                f"page_total={page_total_records}"
-            )
-
-        if not page_records and len(paginated_response) < metadata_total_records:
-            raise ExtractionError(
-                f"EIA API returned an empty page at offset {offset} before all records "
-                "were fetched"
-            )
-
-        paginated_response.extend(page_records)
-
-    if len(paginated_response) != metadata_total_records:
-        raise ExtractionError(
-            "EIA API returned incomplete data: "
-            f"metadata_total={metadata_total_records}, fetched={len(paginated_response)}"
-        )
-
-    return metadata_total_records, paginated_response
+    return total, records

@@ -1,79 +1,124 @@
-# EIA Electricity ETL Pipeline
+# ERCOT daily electricity generation
 
-## Purpose
+A Python batch pipeline that collects daily electricity generation by fuel type
+from the [U.S. Energy Information Administration](https://www.eia.gov/electricity/930-content/about.html)
+and publishes a validated snapshot to Lakebase Postgres. The resulting table
+supports questions such as which fuels drove a month’s generation and when
+the largest day-to-day changes happened.
 
-This project extracts daily electricity generation by fuel type for the ERCOT
-region from the U.S. Energy Information Administration (EIA) API, transforms the
-records with Python, validates data quality, and loads the result into
-Lakebase Postgres for SQL analysis.
+This branch targets Databricks. Use [main](https://github.com/joeyadame/basic-etl-pipeline/tree/main)
+for local PostgreSQL and Postgres.app instructions.
 
-The current milestone intentionally supports one dataset only. Multi-dataset
-support is a future goal after the baseline pipeline is stable.
+```mermaid
+flowchart LR
+    A[EIA API] --> B[Paginated requests]
+    B --> C[pandas validation]
+    C --> D[(Staging table)]
+    D --> E{Row count matches?}
+    E -->|Yes| F[(daily_generation)]
+    E -->|No| G[Roll back]
+```
 
-## Current Architecture
+## How a run works
 
-- `src/main.py` orchestrates the pipeline.
-- `src/config.py` reads the two credentials from a Databricks workspace secret scope.
-- `src/extract.py` calls the EIA API and paginates results.
-- `src/transform.py` normalizes API records into a pandas DataFrame.
-- `src/validate.py` contains row-count, schema, null, domain, and duplicate-key
-  validation.
-- `src/load.py` loads validated data into PostgreSQL.
-- `SQL/data_check.sql` contains manual SQL checks and exploratory analysis.
-- `tests/` contains deterministic pytest unit tests and PostgreSQL integration
-  tests for the loader.
+[The Python entry point](src/main.py) runs on a single driver. Each row in
+`daily_generation` represents one Central calendar day, balancing authority
+(`ERCO` for ERCOT) and fuel type. The primary key is
+`(period, respondent, fueltype)`. The `value` column stores signed integers.
+Negative net generation is valid.
 
-## Data Flow
+1. [Extract](src/extract.py) reads up to 5,000 rows per request. The first
+   response supplies both records and the total. Sorting by date and fuel type
+   breaks ties when a day spans two pages. A changing total or unexpected page
+   length stops the run.
+2. [Transform](src/transform.py) normalizes the response and parses dates and
+   integer values. [Validation](src/validate.py) checks required fields,
+   duplicate keys, coverage and row counts before any database writes.
+3. [Load](src/load.py) inserts into `daily_generation_staging` with a primary
+   key and non-null constraints. It checks the staging count, replaces the
+   target and checks the final count within one PostgreSQL transaction. A failed
+   check rolls the transaction back.
 
-EIA API
--> extraction
--> extraction row-count validation
--> transformation
--> transformation validation
--> PostgreSQL staging table
--> loaded row-count validation
--> final `daily_generation` table
+A full refresh captures historical corrections. Replaying the same input
+produces the same rows. Each run holds the full dataset in driver memory and
+replaces the table object. Dependent views can prevent a swap and table-specific
+grants do not carry over. Revisit this approach before introducing downstream
+views or a larger hourly feed.
 
-## Run in a Databricks Git folder
+## Run on Databricks
 
-1. Switch the Git folder to the `databricks` branch and pull the latest commit.
-2. Select Python compute with access to the EIA API and the Lakebase endpoint.
-   Install the packages in [requirements.txt](requirements.txt) in the environment
-   that runs the file. On standard serverless job compute you can add
-   `-r /Workspace/<path-to-git-folder>/requirements.txt` under **Environment and
-   Libraries**. Replace the example path with the full workspace path.
-3. Confirm that your user (or a job's **Run as** identity) has `READ` access to
-   the workspace secret scope `eia-energy-pipeline`.
-4. Open [src/main.py](src/main.py) and run the entire file with **Shift+Enter**.
-   For a job, choose **Python script**, select **Workspace** as the source, and
-   browse to the same file. No script parameters are required.
+### 1. Configure workspace access
 
-A successful run prints `[LOAD] Loaded <count> rows into daily_generation.`
-The count is reported after the transaction commits. Each run replaces the
-previous snapshot. The database role needs permission to create tables in the
-target schema and drop and rename the pipeline's tables.
+The running identity needs `READ` access to the
+[workspace secret scope](https://docs.databricks.com/aws/en/security/secrets/workspace-secret-scopes)
+`eia-energy-pipeline`. [Configuration](src/config.py) reads two keys at runtime.
 
-### Credentials and defaults
-
-The pipeline uses the Databricks SDK to read these two workspace secrets on
-each run. It does not load a local file or read pipeline settings from
-environment variables.
-
-| Key in `eia-energy-pipeline` | Value |
+| Key | Value |
 | --- | --- |
 | `EIA_API_KEY` | EIA API key |
-| `DATABASE_URL` | Full SQLAlchemy PostgreSQL URL for the Lakebase native password role, including the database name and TLS setting (`sslmode=require` or stronger) |
+| `DATABASE_URL` | PostgreSQL connection URL for a Lakebase native password role, including the database and `sslmode=require` or stronger |
 
-Use the URL alone, without a `psql` command or surrounding quotes. Percent-encode
-special characters in the username and password. Keep credential values out of
-Git and notebook output. This branch does not generate Lakebase OAuth tokens.
+Store the URL alone without quotes or a `psql` command. Percent-encode special
+characters in the username and password. The database role must be able to
+create tables in the target schema and own or have permission to replace the
+pipeline tables. The compute must be able to reach EIA and Lakebase.
 
-[PipelineConfig](src/config.py) sets the table to `daily_generation`, the EIA
-request timeout to 30 seconds and the page size to 5,000 rows. For the local
-Postgres.app setup, use the [main branch](https://github.com/joeyadame/basic-etl-pipeline/tree/main).
+### 2. Run the Python script
 
-See [workspace secret scopes](https://docs.databricks.com/aws/en/security/secrets/workspace-secret-scopes)
-and [Python script tasks](https://docs.databricks.com/aws/en/jobs/tasks/python-script).
+Pull the `databricks` branch in a workspace Git folder. Use the packages in
+[requirements.txt](requirements.txt) in the environment that runs the script.
+Open [src/main.py](src/main.py) and run the full file, or create a
+[Python script task](https://docs.databricks.com/aws/en/jobs/tasks/python-script)
+with **Workspace** as the source and select that file. No arguments are needed.
+
+For a standard serverless Python task, open **Environment and Libraries** and
+add `-r /Workspace/<path-to-git-folder>/requirements.txt` using the file’s
+actual absolute workspace path. Leave the schedule off for the first run.
+
+### 3. Check the result
+
+The run log reports rows extracted, date range, distinct days, fuel series and
+elapsed time. A `Committed` message appears only after the database transaction
+succeeds. In the Lakebase SQL editor, compare the row count and dates with
+the log.
+
+```sql
+SELECT COUNT(*) AS rows_loaded,
+       MIN(period)::date AS first_day,
+       MAX(period)::date AS latest_day,
+       COUNT(DISTINCT period) AS days_loaded,
+       COUNT(DISTINCT fueltype) AS fuel_types
+FROM daily_generation;
+```
+
+| Signal | Behavior |
+| --- | --- |
+| Missing credential, failed request, invalid or empty data, future date, duplicate key, count mismatch or database error | Fail the run. The previous committed snapshot stays in place. |
+| Latest date behind EIA’s usual publication window | Log a warning. At 10 a.m. Central the freshness cutoff advances from two days ago to yesterday. |
+| Missing days between a fuel’s first and last observations | Log the count per affected series. Fuel categories can start and end on different dates. Missing observations are never filled with zeroes. |
+
+The warnings describe the incoming data. They do not block a refresh or
+guarantee that a snapshot includes every previously reported row.
+
+## Scheduling guidance
+
+After a successful manual run and rerun, configure a Lakeflow Job using
+[Git provider](https://docs.databricks.com/aws/en/jobs/git), the `databricks`
+branch and `src/main.py`. Keep job dependencies in sync with the deployed
+revision. A path to a workspace Git folder still requires manual syncing.
+Set maximum concurrent runs to one because the loader uses a shared staging
+table. Configure failure notifications and check the run identity’s scope access.
+
+A suggested schedule is 11 a.m. in `America/Chicago`, an hour after
+[EIA’s typical release](https://www.eia.gov/electricity/930-content/about.html).
+The schedule is configured in the workspace and is not created by this script.
+
+## Explore the data
+
+[Lakebase SQL examples](analytics/generation.sql) calculate monthly fuel shares
+and rankings, year-to-date generation and the 20 largest daily changes.
+The daily comparison excludes gaps so a missing date cannot make a multiday
+change appear to be a one-day move.
 
 ## Run tests
 
@@ -93,83 +138,3 @@ database where the role can create and drop temporary schemas.
 ```bash
 python -m pytest -m integration
 ```
-
-## Validation Strategy
-
-Current validation checks:
-
-- API metadata total matches extracted record count.
-- Transformed row count matches extracted row count.
-- Loaded PostgreSQL row count matches transformed row count.
-- Required columns exist: `period`, `respondent`, `fueltype`, `value`.
-- Required fields are not null.
-- `period` parses as an EIA daily `YYYY-MM-DD` date.
-- `value` converts to an integer.
-- The pipeline does not reject negative `value` records
-  because live EIA records for this endpoint can contain them.
-- `period + respondent + fueltype` is unique for the current dataset.
-
-The business key is justified for this endpoint because the request is faceted
-to one respondent/timezone and returns one daily value per fuel type. If the API
-query changes, this key should be re-evaluated.
-
-## Database Loading
-
-This is a full-snapshot pipeline for the current EIA query. Each successful run
-loads the complete current result set for ERCOT daily fuel-type data and swaps
-that complete snapshot into the final table.
-
-The loader does not write directly with `if_exists='replace'`. Instead, it:
-
-1. Creates a constrained staging table.
-2. Appends the transformed DataFrame into staging.
-3. Validates the staging row count.
-4. Swaps staging into the final table inside a PostgreSQL transaction.
-5. Validates the final loaded row count.
-
-The final table has:
-
-- `period TIMESTAMP NOT NULL`
-- `respondent VARCHAR(4) NOT NULL`
-- `fueltype VARCHAR(3) NOT NULL`
-- `value BIGINT NOT NULL`
-- Primary key: `period`, `respondent`, `fueltype`
-
-### Load Semantics And Idempotency
-
-Idempotency means that rerunning the pipeline with the same extracted records
-should leave the final table in the same logical state. The current
-staging-and-swap model is idempotent for full snapshots: loading the same 20,521
-records twice produces the same final table.
-
-This model fits the current dataset because the EIA API response represents the
-current authoritative result set for the selected query. A future extraction may
-include one additional day, corrected historical values, fewer records, or
-changed values. Full-snapshot replacement handles those cases by making the
-database match the latest validated API snapshot.
-
-The realistic loading alternatives are:
-
-- Full snapshot with staging/swap: simple, correction-friendly, and easy to
-  reason about. It can remove rows if the source snapshot shrinks, so row-count
-  and business validation matter.
-- `INSERT ... ON CONFLICT DO UPDATE`: useful for incremental feeds, but it does
-  not naturally remove records that disappeared from the source snapshot without
-  additional delete/reconciliation logic.
-- Append-only ingestion: preserves history of every observed API response, but
-  requires an additional "current view" or deduplication layer before analysis.
-
-For now, full snapshot with staging/swap is the chosen model. Upserts are not
-implemented yet because they add complexity without solving a demonstrated
-problem for this single authoritative snapshot.
-
-## Current Limitations
-
-- The pipeline supports only the current ERCOT daily fuel-type dataset.
-- There are no API retries yet.
-- The final table is still replaced after staging validation; dependent views or
-  permissions would need extra care in a production database.
-- The pipeline is idempotent for full snapshots, but it is not an incremental
-  upsert pipeline.
-- Analytical SQL is still early and should be expanded around clear business
-  questions after ingestion is stable.

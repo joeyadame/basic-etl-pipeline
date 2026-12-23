@@ -41,22 +41,21 @@ def test_extract_fetches_pages_with_explicit_length_and_timeout():
         {"period": "2024-01-01", "respondent": "ERCO", "fueltype": "NG", "value": 1},
         {"period": "2024-01-01", "respondent": "ERCO", "fueltype": "WND", "value": 2},
     ]
-    metadata_response = FakeResponse(eia_payload(2, []))
-    page_response = FakeResponse(eia_payload(2, records))
-    session = FakeSession([metadata_response, page_response])
+    first_page = FakeResponse(eia_payload(2, records[:1]))
+    second_page = FakeResponse(eia_payload(2, records[1:]))
+    session = FakeSession([first_page, second_page])
 
     total, extracted_records = extract_api_response(
-        "test-key", page_size=5000, timeout=12, session=session
+        "test-key", page_size=1, timeout=12, session=session
     )
 
     assert total == 2
     assert extracted_records == records
-    assert len(session.calls) == 2
-    assert session.calls[0]["params"]["length"] == 5000
-    assert session.calls[1]["params"]["offset"] == 0
-    assert session.calls[1]["timeout"] == 12
-    assert metadata_response.raise_for_status_called
-    assert page_response.raise_for_status_called
+    assert [call["params"]["offset"] for call in session.calls] == [0, 1]
+    assert all(call["params"]["length"] == 1 for call in session.calls)
+    assert all(call["timeout"] == 12 for call in session.calls)
+    assert first_page.raise_for_status_called
+    assert second_page.raise_for_status_called
 
 
 def test_extract_fails_when_api_key_is_missing():
@@ -81,7 +80,6 @@ def test_extract_fails_for_non_list_data():
 def test_extract_fails_when_page_is_incomplete():
     session = FakeSession(
         [
-            FakeResponse(eia_payload(2, [])),
             FakeResponse(
                 eia_payload(
                     2,
@@ -105,7 +103,6 @@ def test_extract_fails_when_page_is_incomplete():
 def test_extract_fails_on_page_http_error():
     session = FakeSession(
         [
-            FakeResponse(eia_payload(1, [])),
             FakeResponse(
                 eia_payload(1, []),
                 status_error=requests.HTTPError("server error"),

@@ -1,5 +1,12 @@
+import logging
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+
+logger = logging.getLogger("eia_etl")
+CENTRAL_TIME = ZoneInfo("America/Chicago")
 EXPECTED_COLUMNS = ("period", "respondent", "fueltype", "value")
-BUSINESS_KEY_COLUMNS = ("period", "fueltype")
+BUSINESS_KEY_COLUMNS = ("period", "respondent", "fueltype")
 
 
 class PipelineValidationError(Exception):
@@ -158,3 +165,37 @@ def validate_business_key_unique(df, key_columns=BUSINESS_KEY_COLUMNS):
             + f"; sample={sample}"
         )
 
+
+def validate_daily_coverage(df):
+    """Check normalized ERCOT dates before replacing the snapshot.
+
+    EIA can publish late and fuel categories can enter or leave the series.
+    Report delays and internal gaps without inventing missing observations.
+    """
+    now = datetime.now(CENTRAL_TIME)
+    first = df["period"].min().date()
+    last = df["period"].max().date()
+    if last > now.date():
+        raise DomainValidationError(f"Future generation date: {last}")
+
+    # EIA typically publishes yesterday's generation by 11 a.m. Eastern.
+    expected = now.date() - timedelta(days=1 if now.hour >= 10 else 2)
+    if last < expected:
+        logger.warning(
+            "Latest generation date is %s, expected at least %s", last, expected
+        )
+
+    # Count missing dates only between each series' first and last observation.
+    coverage = df.groupby(["respondent", "fueltype"])["period"].agg(
+        ["min", "max", "nunique"]
+    )
+    missing = (coverage["max"] - coverage["min"]).dt.days + 1 - coverage["nunique"]
+    for (respondent, fuel), days in missing[missing > 0].items():
+        logger.warning(
+            "%s/%s has %d missing days within its date range", respondent, fuel, days
+        )
+
+    logger.info(
+        "Coverage: %s through %s, %d distinct days, %d fuel series",
+        first, last, df["period"].nunique(), len(coverage),
+    )

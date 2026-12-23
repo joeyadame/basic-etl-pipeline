@@ -1,5 +1,7 @@
+import logging
 import sys
 from pathlib import Path
+from time import monotonic
 
 from sqlalchemy import create_engine
 from sqlalchemy.exc import ArgumentError, DatabaseError
@@ -16,12 +18,17 @@ from load import load_dataframe
 from transform import transform_dataframe
 from validate import (
     PipelineValidationError,
+    validate_daily_coverage,
     validate_extraction_records,
     validate_transformation_preload,
 )
 
 
+logger = logging.getLogger("eia_etl")
+
+
 def run_pipeline():
+    started = monotonic()
     config = load_pipeline_config()
 
     metadata_total_records, paginated_response = extract_api_response(
@@ -32,11 +39,13 @@ def run_pipeline():
     true_record_count = validate_extraction_records(
         metadata_total_records, paginated_response
     )
+    logger.info("Extracted %d EIA records", true_record_count)
 
     transformed_df = transform_dataframe(paginated_response)
     true_record_count = validate_transformation_preload(
         transformed_df, true_record_count
     )
+    validate_daily_coverage(transformed_df)
 
     try:
         engine = create_engine(config.database_url)
@@ -54,21 +63,29 @@ def run_pipeline():
         )
     finally:
         engine.dispose()
-    print(f"[LOAD] Loaded {true_record_count} rows into {config.table_name}.")
+    logger.info(
+        "Committed %d rows to %s in %.1f seconds",
+        true_record_count, config.table_name, monotonic() - started,
+    )
 
 
 if __name__ == "__main__":
+    # Configure only this pipeline's output, including in a reused workspace session.
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        logger.addHandler(handler)
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+
     try:
         run_pipeline()
-    except ConfigurationError as exc:
-        print(f"Pipeline configuration error: {exc}")
-        sys.exit(1)
-    except ExtractionError as exc:
-        print(f"Pipeline failed during extraction: {exc}")
-        sys.exit(1)
-    except PipelineValidationError as exc:
-        print(f"Pipeline validation failed: {exc}")
+    except (ConfigurationError, ExtractionError, PipelineValidationError) as exc:
+        logger.error("%s: %s", type(exc).__name__, exc)
         sys.exit(1)
     except DatabaseError as exc:
-        print(f"Pipeline failed during load: {exc}")
+        logger.error(
+            "Lakebase load failed (%s, SQLSTATE %s)",
+            type(exc.orig).__name__, getattr(exc.orig, "pgcode", None) or "unavailable",
+        )
         sys.exit(1)
