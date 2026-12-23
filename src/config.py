@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
@@ -10,8 +10,8 @@ class ConfigurationError(Exception):
 
 @dataclass(frozen=True)
 class PipelineConfig:
-    eia_api_key: str
-    database_url: str
+    eia_api_key: str = field(repr=False)
+    database_url: str = field(repr=False)
     table_name: str
     request_timeout_seconds: float
     page_size: int

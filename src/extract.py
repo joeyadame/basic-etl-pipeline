@@ -40,16 +40,20 @@ def _request_json(session, params, timeout):
         )
         response.raise_for_status()
     except requests.RequestException as exc:
+        # Requests errors can include the full URL and its api_key query parameter.
+        detail = type(exc).__name__
+        if exc.response is not None:
+            detail += f", HTTP {exc.response.status_code}"
         raise ExtractionError(
-            f"EIA API request failed at offset {offset}: {exc}"
-        ) from exc
+            f"EIA API request failed at offset {offset} ({detail})"
+        ) from None
 
     try:
         return response.json()
-    except ValueError as exc:
+    except ValueError:
         raise ExtractionError(
             f"EIA API returned invalid JSON at offset {offset}"
-        ) from exc
+        ) from None
 
 
 def _parse_total(total):
