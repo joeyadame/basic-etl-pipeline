@@ -1,12 +1,12 @@
-import os
 import uuid
 
 import pandas as pd
 import pytest
-from dotenv import load_dotenv
+from databricks.sdk import WorkspaceClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DatabaseError, SQLAlchemyError
 
+from config import SECRET_SCOPE
 from load import load_dataframe
 from validate import RowCountValidationError
 
@@ -92,14 +92,16 @@ def nullable_columns(engine, schema_name, table_name):
 
 @pytest.fixture(scope="session")
 def database_url():
-    load_dotenv()
-    configured_url = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if configured_url is None or configured_url.strip() == "":
-        pytest.skip(
-            "PostgreSQL integration database is not configured: "
-            "set TEST_DATABASE_URL or DATABASE_URL"
+    # Never fall back to the pipeline's Lakebase database for integration tests.
+    try:
+        url = WorkspaceClient().dbutils.secrets.get(
+            scope=SECRET_SCOPE, key="TEST_DATABASE_URL"
         )
-    return configured_url
+    except Exception as exc:
+        pytest.skip(f"Cannot read {SECRET_SCOPE}/TEST_DATABASE_URL ({type(exc).__name__})")
+    if not url or not url.strip():
+        pytest.skip(f"Empty workspace secret: {SECRET_SCOPE}/TEST_DATABASE_URL")
+    return url.strip()
 
 
 @pytest.fixture(scope="session")
@@ -110,7 +112,7 @@ def admin_engine(database_url):
             connection.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         engine.dispose()
-        pytest.skip(f"PostgreSQL integration database is not available: {exc}")
+        pytest.skip(f"PostgreSQL integration database unavailable ({type(exc).__name__})")
 
     yield engine
     engine.dispose()

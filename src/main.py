@@ -1,7 +1,14 @@
 import sys
+from pathlib import Path
 
 from sqlalchemy import create_engine
-from sqlalchemy.exc import DatabaseError
+from sqlalchemy.exc import ArgumentError, DatabaseError
+
+# Workspace runners can start with only the Git folder root on the import path.
+if "__file__" in globals():
+    source_dir = str(Path(__file__).resolve().parent)
+    if source_dir not in sys.path:
+        sys.path.insert(0, source_dir)
 
 from config import ConfigurationError, load_pipeline_config
 from extract import ExtractionError, extract_api_response
@@ -31,13 +38,23 @@ def run_pipeline():
         transformed_df, true_record_count
     )
 
-    engine = create_engine(config.database_url)
-    load_dataframe(
-        transformed_df,
-        engine,
-        true_record_count,
-        table_name=config.table_name,
-    )
+    try:
+        engine = create_engine(config.database_url)
+    except (ArgumentError, ValueError):
+        raise ConfigurationError(
+            "DATABASE_URL must be a valid SQLAlchemy PostgreSQL URL."
+        ) from None
+
+    try:
+        load_dataframe(
+            transformed_df,
+            engine,
+            true_record_count,
+            table_name=config.table_name,
+        )
+    finally:
+        engine.dispose()
+    print(f"[LOAD] Loaded {true_record_count} rows into {config.table_name}.")
 
 
 if __name__ == "__main__":

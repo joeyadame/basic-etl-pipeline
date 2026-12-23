@@ -5,7 +5,7 @@
 This project extracts daily electricity generation by fuel type for the ERCOT
 region from the U.S. Energy Information Administration (EIA) API, transforms the
 records with Python, validates data quality, and loads the result into
-PostgreSQL for SQL analysis.
+Lakebase Postgres for SQL analysis.
 
 The current milestone intentionally supports one dataset only. Multi-dataset
 support is a future goal after the baseline pipeline is stable.
@@ -13,7 +13,7 @@ support is a future goal after the baseline pipeline is stable.
 ## Current Architecture
 
 - `src/main.py` orchestrates the pipeline.
-- `src/config.py` loads required environment configuration.
+- `src/config.py` reads the two credentials from a Databricks workspace secret scope.
 - `src/extract.py` calls the EIA API and paginates results.
 - `src/transform.py` normalizes API records into a pandas DataFrame.
 - `src/validate.py` contains row-count, schema, null, domain, and duplicate-key
@@ -34,81 +34,65 @@ EIA API
 -> loaded row-count validation
 -> final `daily_generation` table
 
-## Setup
+## Run in a Databricks Git folder
 
-Install dependencies:
+1. Switch the Git folder to the `databricks` branch and pull the latest commit.
+2. Select Python compute with access to the EIA API and the Lakebase endpoint.
+   Install the packages in [requirements.txt](requirements.txt) in the environment
+   that runs the file. On standard serverless job compute you can add
+   `-r /Workspace/<path-to-git-folder>/requirements.txt` under **Environment and
+   Libraries**. Replace the example path with the full workspace path.
+3. Confirm that your user (or a job's **Run as** identity) has `READ` access to
+   the workspace secret scope `eia-energy-pipeline`.
+4. Open [src/main.py](src/main.py) and run the entire file with **Shift+Enter**.
+   For a job, choose **Python script**, select **Workspace** as the source, and
+   browse to the same file. No script parameters are required.
 
-```bash
-python -m pip install -r requirements.txt
-```
+A successful run prints `[LOAD] Loaded <count> rows into daily_generation.`
+The count is reported after the transaction commits. Each run replaces the
+previous snapshot. The database role needs permission to create tables in the
+target schema and drop and rename the pipeline's tables.
 
-Create a local environment file:
+### Credentials and defaults
 
-```bash
-cp .env.example .env
-```
+The pipeline uses the Databricks SDK to read these two workspace secrets on
+each run. It does not load a local file or read pipeline settings from
+environment variables.
 
-Then fill in the values in `.env`.
+| Key in `eia-energy-pipeline` | Value |
+| --- | --- |
+| `EIA_API_KEY` | EIA API key |
+| `DATABASE_URL` | Full SQLAlchemy PostgreSQL URL for the Lakebase native password role, including the database name and TLS setting (`sslmode=require` or stronger) |
 
-## Environment Variables
+Use the URL alone, without a `psql` command or surrounding quotes. Percent-encode
+special characters in the username and password. Keep credential values out of
+Git and notebook output. This branch does not generate Lakebase OAuth tokens.
 
-- `EIA_API_KEY`: required EIA API key.
-- `DATABASE_URL`: required SQLAlchemy PostgreSQL connection URL. The pipeline
-  does not default to a database target.
-- `DAILY_GENERATION_TABLE`: optional final table name. Defaults to
-  `daily_generation`.
-- `REQUEST_TIMEOUT_SECONDS`: optional API request timeout. Defaults to `30`.
-- `EIA_PAGE_SIZE`: optional API pagination size. Defaults to `5000`.
-- `TEST_DATABASE_URL`: optional PostgreSQL URL used by integration tests. If it
-  is unset, tests use `DATABASE_URL`; if neither is configured, integration
-  tests skip.
+[PipelineConfig](src/config.py) sets the table to `daily_generation`, the EIA
+request timeout to 30 seconds and the page size to 5,000 rows. For the local
+Postgres.app setup, use the [main branch](https://github.com/joeyadame/basic-etl-pipeline/tree/main).
 
-Example:
+See [workspace secret scopes](https://docs.databricks.com/aws/en/security/secrets/workspace-secret-scopes)
+and [Python script tasks](https://docs.databricks.com/aws/en/jobs/tasks/python-script).
 
-```env
-EIA_API_KEY=your_eia_api_key_here
-DATABASE_URL=postgresql+psycopg2://postgres@localhost:5432/eia_energy
-DAILY_GENERATION_TABLE=daily_generation
-REQUEST_TIMEOUT_SECONDS=30
-EIA_PAGE_SIZE=5000
-```
+## Run tests
 
-## Run The Pipeline
-
-```bash
-python src/main.py
-```
-
-The pipeline fails fast if required configuration is missing, the EIA API
-returns malformed data, validation fails, or PostgreSQL loading fails.
-
-## Run Tests
-
-Run unit tests only:
+Install the development dependencies and run the unit tests without workspace
+or database access.
 
 ```bash
+python -m pip install -r requirements-dev.txt
 python -m pytest -m "not integration"
 ```
 
-Run PostgreSQL integration tests:
+The optional PostgreSQL integration tests use a separate `TEST_DATABASE_URL`
+secret in the same scope. This key is only for tests. They skip if it is
+unavailable and never fall back to the pipeline's `DATABASE_URL`. Use a test
+database where the role can create and drop temporary schemas.
 
 ```bash
 python -m pytest -m integration
 ```
-
-Run the full test suite:
-
-```bash
-python -m pytest
-```
-
-Unit tests do not call the live EIA API or a live PostgreSQL database. API
-behavior is mocked so unit tests remain deterministic.
-
-Integration tests use a temporary PostgreSQL schema and exercise actual table
-creation, constraints, inserts, validation failure, and transaction rollback.
-Set `TEST_DATABASE_URL` if the tests should use a database different from the
-pipeline database.
 
 ## Validation Strategy
 
